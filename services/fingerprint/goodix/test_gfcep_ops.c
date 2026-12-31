@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+#include "goodix-worker-ops.h"
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+
+struct fixture {
+    unsigned step, releases, finishes, cleared, captures, comparisons, saves;
+    uint32_t gid, id, decoy, detail;
+    int capture_status, match_status, enrollment_status, save_status;
+    bool enroll, cancel, enrolled, no_broker;
+};
+
+static int exchange(void *data, uint32_t *p, size_t size)
+{
+    struct fixture *f = data;
+    assert(goodix_wire_valid(p, size));
+    switch (100 * (p[1] - 1000) + p[2]) {
+    case 209:
+        assert(size == 28);
+        break;
+    case 201:
+        assert(size == 44);
+        p[7] = 5;
+        break;
+    case 202:
+        assert(size == 288);
+        break;
+    case 100:
+        assert(size == 40 && p[9] == 1);
+        break;
+    case 0:
+        assert(size == 288 && p[7] == GOODIX_NATIVE_GROUP);
+        assert(!strcmp((const char *)p + 0x20, "/data/vendor/goodix/cepheus"));
+        break;
+    case 7:
+        p[7] = 1 + f->enrolled;
+        p[8] = GOODIX_NATIVE_GROUP;
+        p[18] = 77;
+        if (f->enrolled) {
+            p[9] = GOODIX_NATIVE_GROUP;
+            p[19] = 88;
+        }
+        break;
+    case 2:
+        assert(f->enroll && size == 40);
+        p[8] = 1234;
+        break;
+    case 3:
+        assert(f->enroll && size == 108 && p[7] == GOODIX_NATIVE_GROUP);
+        for (size_t i = 0; i < GOODIX_HAT_SIZE; i++) assert(((const uint8_t *)p)[0x21 + i] == 0xa5);
+        return f->enrollment_status;
+    case 4:
+        f->cleared++;
+        break;
+    case 9:
+        assert(f->step == 2 && p[7] == GOODIX_NATIVE_GROUP && p[8] == 88);
+        f->saves++;
+        if (f->save_status) return f->save_status;
+        f->enrolled = true;
+        break;
+    case 101:
+        assert(size == 44);
+        p[7] = GOODIX_NATIVE_GROUP;
+        p[8] = 88;
+        break;
+    case 1:
+        assert(size == 40 && p[7] == GOODIX_NATIVE_GROUP);
+        break;
+    case 203:
+        assert(size == 40 && p[7] == 0 && p[8] == (f->enroll ? 1u : 2u));
+        f->captures++;
+        return f->capture_status;
+    case 102:
+        assert(size == 132);
+        f->comparisons++;
+        p[11] = f->gid;
+        p[12] = f->id;
+        p[13] = f->decoy;
+        p[14] = f->detail;
+        return f->match_status;
+    case 211:
+        f->finishes++;
+        break;
+    case 8:
+        f->releases++;
+        break;
+    case 200:
+    case 208:
+        break;
+    default:
+        assert(!"unexpected command");
+    }
+    return 0;
+}
+
+static int control(void *data, char *line, size_t size, int timeout)
+{
+    struct fixture *f = data;
+    (void)timeout;
+    assert(size >= sizeof("capture"));
+    assert(f->step < 2);
+    strcpy(line, f->step++ ? (f->cancel ? "cancel" : "finish") : "capture");
+    return 0;
+}
+
+static int authorize(void *data, uint64_t challenge, uint8_t token[GOODIX_HAT_SIZE])
+{
+    struct fixture *f = data;
+    assert(f->enroll && challenge == 1234);
+    memset(token, 0xa5, GOODIX_HAT_SIZE);
+    return 0;
+}
+
+static struct goodix_worker operate(struct fixture *f, int want)
+{
+    FILE *records = tmpfile();
+    assert(records);
+    struct goodix_worker w = {
+        .context = f, .exchange = exchange, .control = control, .records = records,
+        .authorize = f->no_broker ? NULL : authorize,
+    };
+    assert(!goodix_worker_prepare(&w));
+    assert(goodix_worker_operate(&w, f->enroll ? "enroll" : "verify", 0) == want);
+    assert(w.sleeping && f->finishes == !f->enroll && f->cleared == f->enroll);
+    assert(f->releases == !(f->enrollment_status || f->no_broker));
+    fclose(records);
+    return w;
+}
+
+int main(void)
+{
+    struct fixture f = {.gid = GOODIX_NATIVE_GROUP, .id = 77};
+    struct goodix_worker w = operate(&f, 0);
+    assert(w.identifier == 77 && w.code == 0);
+
+    f = (struct fixture){.gid = GOODIX_NATIVE_GROUP, .id = 99, .decoy = 77};
+    w = operate(&f, -EPROTO);
+    assert(w.identifier == 0);
+    f = (struct fixture){.gid = 1, .id = 77};
+    w = operate(&f, -EPROTO);
+    assert(w.identifier == 0);
+
+    f = (struct fixture){.match_status = 0x3f0};
+    w = operate(&f, 0);
+    assert(w.identifier == 0 && w.code == 1);
+    f = (struct fixture){.match_status = 0x3f0, .detail = 0x3f5};
+    w = operate(&f, 0);
+    assert(w.identifier == 0 && w.code == 3);
+    f = (struct fixture){.match_status = 0x471};
+    w = operate(&f, 0x471);
+    assert(w.identifier == 0);
+    f = (struct fixture){.capture_status = 0x448};
+    w = operate(&f, 0);
+    assert(f.captures == 1 && !f.comparisons && w.identifier == 0 && w.code == 3);
+
+    f = (struct fixture){.enroll = true, .no_broker = true};
+    w = operate(&f, -ENOKEY);
+    assert(!f.captures && !f.saves && w.identifier == 0);
+    f = (struct fixture){.enroll = true, .enrollment_status = 1059};
+    w = operate(&f, 1059);
+    assert(!f.captures && !f.saves && w.identifier == 0);
+    f = (struct fixture){.enroll = true, .cancel = true};
+    w = operate(&f, -ECANCELED);
+    assert(f.captures == 1 && !f.saves && w.identifier == 0);
+    f = (struct fixture){.enroll = true, .save_status = -EIO};
+    w = operate(&f, -EIO);
+    assert(f.saves == 1 && w.identifier == 0);
+    f = (struct fixture){.enroll = true};
+    w = operate(&f, 0);
+    assert(f.captures == 1 && f.saves == 1 && w.identifier == 88);
+    return 0;
+}

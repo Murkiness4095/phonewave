@@ -11,8 +11,15 @@
 #include <errno.h>
 #include <string.h>
 
-/* Where this app keeps the template group: the template store's root. */
+#ifdef GOODIX_GFCEP
+#define SZ_GROUP_PATH "/data/vendor/goodix/cepheus"
+enum { GFCEP = 1, WAKE_WORDS = 7, SENSOR_WORDS = 72, INIT_WORDS = 10,
+       SESSION_WORDS = 10, ADD_WORDS = 11, MATCH_WORDS = 33 };
+#else
 #define SZ_GROUP_PATH "/data/vendor/goodix"
+enum { GFCEP = 0, WAKE_WORDS = 8, SENSOR_WORDS = 190, INIT_WORDS = 45,
+       SESSION_WORDS = 12, ADD_WORDS = 12, MATCH_WORDS = 40 };
+#endif
 
 static void clear(void *data, size_t size)
 {
@@ -26,10 +33,13 @@ int goodix_wire_valid(const uint32_t *p, size_t size)
     if (p[1] == 1000) {
         switch (p[2]) {
         case 0: return size == 288;
-        case 1: case 12: case 17: return size == 48;
-        case 2: case 14: case 15: return size == 40;
+        case 1: return size == SESSION_WORDS * 4;
+        case 12: case 17: return !GFCEP && size == 48;
+        case 14: case 15: return !GFCEP && size == 40;
+        case 13: return !GFCEP && size == 28;
+        case 2: return size == 40;
         case 3: return size == 108;
-        case 4: case 8: case 13: return size == 28;
+        case 4: case 8: return size == 28;
         case 6: return size == 120;
         case 7: return size == 112;
         case 9: return size == 36;
@@ -39,19 +49,21 @@ int goodix_wire_valid(const uint32_t *p, size_t size)
     }
     if (p[1] == 1001) {
         switch (p[2]) {
-        case 0: return size == 180;
-        case 1: return size == 48;
-        case 2: return size == 160;
+        case 0: return size == INIT_WORDS * 4;
+        case 1: return size == ADD_WORDS * 4;
+        case 2: return size == MATCH_WORDS * 4;
         default: return 0;
         }
     }
     if (p[1] == 1002) {
         switch (p[2]) {
-        case 0: case 8: case 11: case 14: return size == 28;
+        case 14: return !GFCEP && size == 28;
+        case 5: return !GFCEP && size == 32;
+        case 0: case 8: case 11: return size == 28;
         case 1: return size == 44;
-        case 2: return size == 760;
+        case 2: return size == SENSOR_WORDS * 4;
         case 3: return size == 40;
-        case 5: case 9: return size == 32;
+        case 9: return size == WAKE_WORDS * 4;
         default: return 0;
         }
     }
@@ -81,7 +93,7 @@ int goodix_worker_sleep(struct goodix_worker *w)
 static int wake(struct goodix_worker *w)
 {
     if (!w->sleeping) return 0;
-    uint32_t packet[8] = {0, 1002, 9};
+    uint32_t packet[WAKE_WORDS] = {0, 1002, 9};
     return send_packet(w, packet, sizeof(packet));
 }
 
@@ -94,20 +106,19 @@ int goodix_worker_prepare(struct goodix_worker *w)
     if (!ret) ret = simple(w, 1002, 0);
     uint32_t detect[11] = {0, 1002, 1};
     if (!ret) ret = send_packet(w, detect, sizeof(detect));
-    /* The sensor's chip and image geometry: nothing there, no sensor. */
-    if (!ret && !(detect[8] | detect[9] | detect[10])) ret = -ENODEV;
-    uint32_t sensor[190] = {0, 1002, 2};
-    ((uint8_t *)sensor)[0x2f4] = 1;
+    if (!ret && !((GFCEP ? detect[7] : 0) | detect[8] | detect[9] | detect[10])) ret = -ENODEV;
+    uint32_t sensor[SENSOR_WORDS] = {0, 1002, 2};
+    if (!GFCEP) ((uint8_t *)sensor)[0x2f4] = 1;
     if (!ret) ret = send_packet(w, sensor, sizeof(sensor));
     clear(sensor, sizeof(sensor));
-    uint32_t algorithm[45] = {0, 1001, 0};
+    uint32_t algorithm[INIT_WORDS] = {0, 1001, 0};
     algorithm[0x24 / 4] = 1;
     if (!ret) ret = send_packet(w, algorithm, sizeof(algorithm));
     /* The app refuses to initialize without its factory calibration
      * (1094); reaching here means it has it. */
     if (!ret) w->calibration_state = 1;
     clear(algorithm, sizeof(algorithm));
-    if (!ret) ret = simple(w, 1000, 13);
+    if (!ret && !GFCEP) ret = simple(w, 1000, 13);
     if (!ret) ret = goodix_worker_sleep(w);
     w->initialized = !ret;
     return ret;
@@ -136,6 +147,7 @@ int goodix_worker_database(struct goodix_worker *w)
         if (gid != GOODIX_NATIVE_GROUP || contains(ids, count, id) || count >= GOODIX_MAX_PRINTS) { ret = -EPROTO; break; }
         ids[count++] = id;
     }
+    if (!ret && GFCEP && list[7] != count) ret = -EPROTO;
     if (!ret) { w->count = count; memcpy(w->ids, ids, sizeof(ids)); }
     w->loaded = !ret;
     clear(list, sizeof(list));
@@ -156,6 +168,7 @@ static int sensor_capture(struct goodix_worker *w, uint32_t mode)
  * is released, and otherwise left alone. */
 int goodix_worker_irq(struct goodix_worker *w)
 {
+    if (GFCEP) return 0;
     bool restore_sleep = w->sleeping && !w->active;
     int ret = wake(w);
     uint32_t query[8] = {0, 1002, 5};
@@ -191,6 +204,7 @@ static int enroll_begin(struct goodix_worker *w, bool *challenged)
     *challenged = true;
     uint8_t token[GOODIX_HAT_SIZE] = {0};
     if (w->authorize) ret = w->authorize(w->context, value, token);
+    else if (GFCEP) ret = -ENOKEY;
     else {
         if (fprintf(w->records, "UFW1 challenge %llu\n", (unsigned long long)value) < 0 || fflush(w->records)) return -EPIPE;
         ret = w->hat ? w->hat(w->context, token) : -ENOKEY;
@@ -216,12 +230,12 @@ static bool enrollment_fatal(int status)
 /* 1001/1: group at 0x1c, print ID at 0x20, samples still needed at 0x28. */
 static int add_image(struct goodix_worker *w, uint32_t *remaining, uint32_t *id)
 {
-    uint32_t packet[12] = {0, 1001, 1};
+    uint32_t packet[ADD_WORDS] = {0, 1001, 1};
     int ret = send_packet(w, packet, sizeof(packet));
     if (!ret) {
         uint16_t left;
         memcpy(&left, (uint8_t *)packet + 0x28, 2);
-        if (left > 100 || !packet[8]) ret = -EPROTO;
+        if ((GFCEP && packet[7] != GOODIX_NATIVE_GROUP) || left > 100 || !packet[8]) ret = -EPROTO;
         else { *remaining = left; *id = packet[8]; }
     }
     clear(packet, sizeof(packet));
@@ -231,8 +245,22 @@ static int add_image(struct goodix_worker *w, uint32_t *remaining, uint32_t *id)
 /* 1001/2: a match leaves the group and print ID in the reply. */
 static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
 {
-    uint32_t packet[40] = {0, 1001, 2};
+    uint32_t packet[MATCH_WORDS] = {0, 1001, 2};
     int ret = send_packet(w, packet, sizeof(packet));
+#ifdef GOODIX_GFCEP
+    if (!ret) {
+        if (packet[11] != GOODIX_NATIVE_GROUP || !contains(w->ids, w->count, packet[12]))
+            ret = -EPROTO;
+        else { *id = packet[12]; *code = 0; }
+    } else if (ret == 0x3f0) {
+        switch (packet[14]) {
+        case 0: case 0x3f0:
+            *id = 0; *code = 1; ret = 0; break;
+        case 0x3f5: case 0x3f6: case 0x43d: case 0x47b: case 0x47c:
+            *id = 0; *code = 3; ret = 0; break;
+        }
+    }
+#else
     if (ret == 1008) { *id = 0; *code = 1; ret = 0; }
     else if (ret == 1011 || ret == 1013 || ret == 1014 || ret == 1104 || ret == 1112) { *id = 0; *code = 3; ret = 0; }
     else if (!ret) {
@@ -241,6 +269,7 @@ static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
         if (!found) ret = -EPROTO;
         else { *id = found; *code = 0; }
     }
+#endif
     clear(packet, sizeof(packet)); /* Includes the returned authentication token. */
     return ret;
 }
@@ -272,7 +301,7 @@ int goodix_worker_operate(struct goodix_worker *w, const char *operation, uint32
         active = !ret;
         if (ret || check) goto cleanup;
     } else {
-        uint32_t session[12] = {0, 1000, 1};
+        uint32_t session[SESSION_WORDS] = {0, 1000, 1};
         session[7] = GOODIX_NATIVE_GROUP;
         ret = send_packet(w, session, sizeof(session));
         active = !ret;
@@ -288,27 +317,30 @@ int goodix_worker_operate(struct goodix_worker *w, const char *operation, uint32
         if (ret) break;
         uint32_t remaining = last_remaining, id = 0, code = 3;
         ret = sensor_capture(w, enroll ? 1 : 2);
-        if (!ret) ret = record(w, "UFW1 captured");
-        if (!ret && enroll) {
-            /* The touchscreen reports a finger as it lands, before it lies
-             * flat: an image rejected as unreadable or partial is taken
-             * again, twice at most, while the finger settles. */
-            for (unsigned take = 0;; take++) {
+        if (GFCEP && (ret == 0x448 || ret == 0x480)) {
+            ret = 0;
+        } else {
+            if (!ret) ret = record(w, "UFW1 captured");
+            if (!ret && enroll && GFCEP) {
                 ret = add_image(w, &remaining, &id);
-                if ((ret != 1011 && ret != 1013 && ret != 1104) || take == 2) break;
-                int again = sensor_capture(w, 1);
-                fprintf(stderr, "Goodix enrollment image %d taken again: %d\n", ret, again);
-                if (again) break;
-            }
-            if (!ret) code = 0;
-            /* A rejected image (partial, quality, duplicate area 1047)
-             * asks for another touch; only the authorization ends it. */
-            else if (ret > 0 && !enrollment_fatal(ret)) ret = 0;
-        } else if (!ret) ret = compare(w, &id, &code);
+                if (!ret) code = 0;
+                else if (ret == 0x3f3 || ret == 0x3f5 || ret == 0x3f6 || ret == 1047) ret = 0;
+            } else if (!ret && enroll) {
+                for (unsigned take = 0;; take++) {
+                    ret = add_image(w, &remaining, &id);
+                    if ((ret != 1011 && ret != 1013 && ret != 1104) || take == 2) break;
+                    int again = sensor_capture(w, 1);
+                    fprintf(stderr, "Goodix enrollment image %d taken again: %d\n", ret, again);
+                    if (again) break;
+                }
+                if (!ret) code = 0;
+                else if (ret > 0 && !enrollment_fatal(ret)) ret = 0;
+            } else if (!ret) ret = compare(w, &id, &code);
+        }
         if (ret || remaining > last_remaining) { if (!ret) ret = -EPROTO; break; }
         if (enroll && !code && !w->total) w->total = remaining + 1;
         if (fprintf(w->records, "UFW1 sample %u %u %u %u\n", code, remaining, id, w->total) < 0 || fflush(w->records)) { ret = -EPIPE; break; }
-        if (verify && !code) {
+        if (!GFCEP && verify && !code) {
             uint32_t finish[12] = {0, 1000, 12};
             finish[7] = GOODIX_NATIVE_GROUP; finish[8] = id;
             ret = send_packet(w, finish, sizeof(finish));
