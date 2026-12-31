@@ -130,7 +130,7 @@ static qcomtee_result_t storage_dispatch(struct qcomtee_object *object,qcomtee_o
     if (op || n!=6 || p[0].attr!=QCOMTEE_UBUF_OUTPUT || p[1].attr!=QCOMTEE_UBUF_OUTPUT || p[1].ubuf.size<4) return 2;
     for (int i=2;i<6;i++) if (p[i].attr!=QCOMTEE_OBJREF_OUTPUT) return 2;
     struct goodix_listener *l=container_of(object,struct goodix_listener,callback);
-    int ret=l->id==FILE_SERVICE_ID?storage_fs(&l->storage->fs,qcomtee_memory_object_addr(l->memory),l->size):storage_gp(l);
+    int ret=l->id==FILE_SERVICE_ID?storage_fs(&l->storage->fs,qcomtee_memory_object_addr(l->memory),l->size,NULL):storage_gp(l);
     /* Output buffers have a capacity but no address; keep the reply alive. */
     p[0].ubuf.addr=NULL;p[0].ubuf.size=0;
     l->is64=1;p[1].ubuf.addr=&l->is64;p[1].ubuf.size=4;
@@ -164,14 +164,6 @@ static void storage_stop(struct goodix_storage *s)
     if (s->fs.calibration>=0) close(s->fs.calibration);
     if (s->fs.store>=0) close(s->fs.store);
     s->fs.calibration=s->fs.store=-1;s->initialized=0;
-}
-static int storage_open_dir(const char *path,int create)
-{
-    if (create && mkdir(path,0700) && errno!=EEXIST) return -1;
-    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-    struct stat st;
-    if (fd>=0 && create && (fstat(fd,&st) || st.st_uid!=0 || (st.st_mode&077))) {close(fd);errno=EACCES;return -1;}
-    return fd;
 }
 static int storage_start(struct goodix_storage *s,struct qcomtee_object *root,struct qcomtee_object *env,
                          const char *calibration,const char *store,bool own_gpfs)

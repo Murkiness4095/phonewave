@@ -4,9 +4,17 @@
  * stdout carries records only. No images, HATs or key bytes are logged. */
 #define _GNU_SOURCE
 #include <pthread.h>
+#ifdef GOODIX_GFCEP
+#include <stdlib.h>
+#include <time.h>
+#include <linux/tee_fp.h>
+#include "gfcep-files.h"
+#include "gfcep-qseecom.h"
+#else
 #define GOODIX_PROBE_LIBRARY
 #include "goodix-probe.c"
 #include "goodix-storage.h"
+#endif
 #include "goodix-worker-ops.h"
 #include <signal.h>
 #include <poll.h>
@@ -39,16 +47,23 @@ static void stop_worker(int signal_number) { (void)signal_number; worker_stoppin
 /* From the options (worker_options). */
 static const char *worker_project;
 static int worker_hat_fd=-1;
+#ifndef GOODIX_GFCEP
 static bool worker_own_gpfs;
+#endif
 
 struct worker_device {
+#ifdef GOODIX_GFCEP
+    struct gfcep_qseecom app;
+    struct gfcep_files storage;
+#else
     struct qcomtee_object *root,*env,*loader,*app,*primary;
     struct goodix_storage storage;
+    uint32_t sequence;
+#endif
     struct goodix_worker operation;
     int control,hat_fd;
     /* Where the next touch arrives while resting; otherwise the control stream. */
     int rest_listener;
-    uint32_t sequence;
     bool powered,cleanup_ok;
 };
 
@@ -65,6 +80,22 @@ static int worker_exchange(void *opaque,uint32_t *packet,size_t size)
     int64_t started=milliseconds();
     worker_heartbeat();
     if (!goodix_wire_valid(packet,size) || size>GOODIX_PRIMARY_SIZE) return -EPROTO;
+#ifdef GOODIX_GFCEP
+    bool save=packet[1]==1000 && packet[2]==9;
+    bool mutating=save || (packet[1]==1000 && packet[2]==6);
+    int ret=atomic_load(&d->storage.error);
+    if (ret) return ret;
+    if (mutating) gfcep_files_begin_mutation(&d->storage);
+    ret=gfcep_qseecom_exchange(&d->app,packet,size);
+    if (!ret) ret=atomic_load(&d->storage.error);
+    if (!ret && mutating) ret=gfcep_files_end_mutation(&d->storage);
+    if (!ret && save) {
+        struct pollfd p={.fd=worker_control_fd,.events=POLLIN};
+        int ready=poll(&p,1,0);
+        if (worker_stopping || ready>0) ret=-ECANCELED;
+        else if (ready<0) ret=-errno;
+    }
+#else
     uint32_t request[16]={0},request_out[16]={0},response[16]={0};
     uint32_t offsets[4]={0},is64=1;
     void *mapping=qcomtee_memory_object_addr(d->primary);
@@ -82,11 +113,12 @@ static int worker_exchange(void *opaque,uint32_t *packet,size_t size)
         memcpy(packet,mapping,size);
         ret=response[7]?(int32_t)response[7]:(int32_t)packet[3];
     }
+    explicit_bzero(mapping,GOODIX_PRIMARY_SIZE);
+    explicit_bzero(request_out,sizeof(request_out));
+#endif
     int64_t finished=milliseconds();
     fprintf(stderr,"Goodix worker target=%u command=%u status=%d duration_ms=%lld\n",packet[1],packet[2],ret,
         (long long)(started>=0 && finished>=started ? finished-started : -1));
-    explicit_bzero(mapping,GOODIX_PRIMARY_SIZE);
-    explicit_bzero(request_out,sizeof(request_out));
     return ret;
 }
 
@@ -170,11 +202,20 @@ static int worker_hat(void *opaque,uint8_t token[GOODIX_HAT_SIZE])
 static int worker_cleanup(struct worker_device *d)
 {
     int status=0;
+#ifdef GOODIX_GFCEP
+    if (d->app.fd>=0) {
+        if (d->powered && !d->operation.sleeping && d->app.app_id && goodix_worker_sleep(&d->operation)) status=1;
+        if (gfcep_qseecom_stop(&d->app)) status=1;
+        if (close(d->app.fd)) status=1;
+        d->app.fd=-1;
+    }
+#else
     if (d->app) {
         if (d->powered && d->operation.initialized && goodix_worker_sleep(&d->operation)) status=1;
         if (invoke(d->app,"unload owned goodixfp64",2,NULL,0)) status=1;
         qcomtee_object_refs_dec(d->app);d->app=NULL;
     }
+#endif
     if (d->control>=0) {
         if (d->powered && ioctl(d->control,TEE_FP_IOC_DISABLE_POWER)) status=1;
         struct tee_fp_state state;
@@ -182,6 +223,9 @@ static int worker_cleanup(struct worker_device *d)
         close(d->control);d->control=-1;d->powered=false;
     }
     /* Unload the app before unregistering the file services it owns. */
+#ifdef GOODIX_GFCEP
+    gfcep_files_stop(&d->storage);
+#else
     storage_stop(&d->storage);
     if (d->primary) {
         explicit_bzero(qcomtee_memory_object_addr(d->primary),GOODIX_PRIMARY_SIZE);
@@ -190,6 +234,7 @@ static int worker_cleanup(struct worker_device *d)
     if (d->loader) {qcomtee_object_refs_dec(d->loader);d->loader=NULL;}
     if (d->env) {qcomtee_object_refs_dec(d->env);d->env=NULL;}
     if (d->root) {qcomtee_object_refs_dec(d->root);d->root=NULL;}
+#endif
     d->cleanup_ok=!status;
     return status;
 }
@@ -198,6 +243,7 @@ static int worker_cleanup(struct worker_device *d)
  * remains powered off. A cancelled standby must still run worker_cleanup. */
 static int worker_preload(struct worker_device *d,const char *firmware)
 {
+#ifndef GOODIX_GFCEP
     int64_t start=milliseconds(), storage_ready, app_ready;
     d->root=qcomtee_object_root_init("/dev/tee0",tee_call,NULL,NULL);
     if (!d->root) return -ENODEV;
@@ -222,11 +268,20 @@ static int worker_preload(struct worker_device *d,const char *firmware)
         if (tries==20 || worker_stopping) return -EBUSY;
         usleep(50000);
     }
+#else
+    (void)firmware;
+#endif
     d->control=open("/dev/tee_fp",O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     struct stat node;struct tee_fp_state state;
     if (d->control<0 || fstat(d->control,&node) || !S_ISCHR(node.st_mode) || node.st_uid ||
         (node.st_mode&077) || ioctl(d->control,TEE_FP_IOC_GET_STATE,&state) || state.version!=1 || state.powered)
         return -EACCES;
+#ifdef GOODIX_GFCEP
+    d->app.fd=gfcep_open_qseecom();
+    if (d->app.fd<0) return d->app.fd;
+    int ret=gfcep_files_start(&d->storage);
+    if (ret) return ret;
+#else
     if (storage_start(&d->storage,d->root,d->env,"/var/lib/phonewave-fingerprint/calibration",
                       "/var/lib/phonewave-fingerprint/templates",worker_own_gpfs)) return -EIO;
     storage_ready=milliseconds();
@@ -238,6 +293,7 @@ static int worker_preload(struct worker_device *d,const char *firmware)
     if (start>=0 && storage_ready>=start && app_ready>=storage_ready)
         fprintf(stderr,"Goodix preload timing ms storage=%lld app_and_key=%lld total=%lld\n",
             (long long)(storage_ready-start),(long long)(app_ready-storage_ready),(long long)(app_ready-start));
+#endif
     return worker_stopping ? -ECANCELED : 0;
 }
 
@@ -250,7 +306,14 @@ static int worker_activate(struct worker_device *d)
     d->powered=true;
     if (ioctl(d->control,TEE_FP_IOC_GET_STATE,&state) || !state.powered || state.version!=1) return -EIO;
     power_ready=milliseconds();
+#ifdef GOODIX_GFCEP
+    int ret=gfcep_qseecom_start(&d->app,d->app.fd);
+    if (!ret) ret=gfcep_qseecom_provision(&d->app);
+    if (ret) return ret;
+    ret=goodix_worker_prepare(&d->operation);
+#else
     int ret=goodix_worker_prepare(&d->operation);
+#endif
     prepared=milliseconds();
     if (start>=0 && power_ready>=start && prepared>=power_ready)
         fprintf(stderr,"Goodix activation timing ms power=%lld initialize=%lld total=%lld\n",
@@ -276,7 +339,9 @@ static bool warm_present(void)
 
 static int worker_passive(void)
 {
+#ifndef GOODIX_GFCEP
     if (identity()) return 1;
+#endif
     int fd=open("/dev/tee_fp",O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     /* tee-fp has one opener at a time, and a warm worker keeps it open
      * between attempts: the sensor is up, and the next verification's
@@ -344,7 +409,11 @@ static int worker_rest(struct worker_device *d,FILE *records)
 static int worker_run(const char *firmware,const char *operation,uint32_t identifier,FILE *records)
 {
     bool verify=!strcmp(operation,"verify"),enroll=!strcmp(operation,"enroll");
-    struct worker_device d={.control=-1,.hat_fd=worker_hat_fd,.rest_listener=-1};
+    struct worker_device d={.control=-1,.hat_fd=worker_hat_fd,.rest_listener=-1
+#ifdef GOODIX_GFCEP
+        ,.app={.fd=-1},.storage={.fd=-1,.files={.store=-1,.calibration=-1,.files={-1,-1,-1,-1,-1,-1,-1,-1}}}
+#endif
+    };
     d.operation=(struct goodix_worker){.context=&d,.exchange=worker_exchange,
         .control=worker_control,.hat=worker_hat,.contact=worker_contact,.records=records,
         .project=worker_project};
@@ -402,11 +471,13 @@ static int worker_options(int *argc,char ***argv)
     while (*argc>1 && !strncmp((*argv)[1],"--",2)) {
         const char *option=(*argv)[1];
         if (!strncmp(option,"--project=",10)) worker_project=option+10;
+#ifndef GOODIX_GFCEP
         else if (!strncmp(option,"--hat-fd=",9)) {
             char *end;errno=0;long fd=strtol(option+9,&end,10);
             if (errno || *end || fd<3 || fd>INT_MAX || fcntl(fd,F_GETFD)<0) return -1;
             worker_hat_fd=(int)fd;
         } else if (!strcmp(option,"--own-gpfs")) worker_own_gpfs=true;
+#endif
         else return -1;
         (*argv)[1]=(*argv)[0];(*argv)++;(*argc)--;
     }
@@ -423,13 +494,18 @@ int main(int argc,char **argv)
         strcmp(operation,"check-enroll") && strcmp(operation,"enroll") && strcmp(operation,"verify") &&
         strcmp(operation,"delete") && !serving) return 2;
     if (!deleting && !strcmp(operation,"delete")) return 2;
-    if (identity() || prctl(PR_SET_DUMPABLE,0)) return 2;
+    if (prctl(PR_SET_DUMPABLE,0)) return 2;
+#ifdef GOODIX_GFCEP
+    if (strcmp(argv[2],"-")) return 2;
+#else
+    if (identity()) return 2;
     int firmware=open(argv[2],O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     struct stat st;
     if (firmware<0) return 2;
     int invalid=fstat(firmware,&st) || !S_ISREG(st.st_mode) || st.st_uid ||
         (st.st_mode&022) || st.st_size!=GOODIX_FIRMWARE_SIZE;
     close(firmware);if (invalid) return 2;
+#endif
     uint32_t identifier=0;
     if (deleting) {
         char *end;errno=0;unsigned long value=strtoul(argv[3],&end,10);

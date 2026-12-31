@@ -5,7 +5,7 @@
 #include <string.h>
 
 struct fixture {
-    unsigned step, releases, finishes, cleared, captures, comparisons, saves;
+    unsigned step, releases, finishes, cleared, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
     int capture_status, match_status, enrollment_status, save_status;
     bool enroll, cancel, enrolled, no_broker;
@@ -56,8 +56,12 @@ static int exchange(void *data, uint32_t *p, size_t size)
     case 9:
         assert(f->step == 2 && p[7] == GOODIX_NATIVE_GROUP && p[8] == 88);
         f->saves++;
-        if (f->save_status) return f->save_status;
         f->enrolled = true;
+        return f->save_status;
+    case 6:
+        assert(f->enrolled && p[7] == GOODIX_NATIVE_GROUP && p[8] == 88);
+        f->removals++;
+        f->enrolled = false;
         break;
     case 101:
         assert(size == 44);
@@ -165,7 +169,10 @@ int main(void)
     assert(f.captures == 1 && !f.saves && w.identifier == 0);
     f = (struct fixture){.enroll = true, .save_status = -EIO};
     w = operate(&f, -EIO);
-    assert(f.saves == 1 && w.identifier == 0);
+    assert(f.saves == 1 && f.removals == 1 && !f.enrolled && w.identifier == 0);
+    f = (struct fixture){.enroll = true, .save_status = -ECANCELED};
+    w = operate(&f, -ECANCELED);
+    assert(f.removals == 1 && !f.enrolled && w.identifier == 0);
     f = (struct fixture){.enroll = true};
     w = operate(&f, 0);
     assert(f.captures == 1 && f.saves == 1 && w.identifier == 88);

@@ -359,6 +359,12 @@ int goodix_worker_operate(struct goodix_worker *w, const char *operation, uint32
             if (!ret && (w->count != old_count + 1 || !contains(w->ids, w->count, id))) ret = -EPROTO;
             for (uint32_t i = 0; !ret && i < old_count; i++) if (!contains(w->ids, w->count, old_ids[i])) ret = -EPROTO;
             if (!ret) w->identifier = id;
+            else if (GFCEP) {
+                uint32_t rollback[30] = {0, 1000, 6, [7] = GOODIX_NATIVE_GROUP, [8] = id};
+                int removed = send_packet(w, rollback, sizeof(rollback));
+                clear(rollback, sizeof(rollback));
+                if (removed) fprintf(stderr, "Goodix enrollment rollback failed: %d\n", removed);
+            }
             break;
         }
         last_remaining = remaining;

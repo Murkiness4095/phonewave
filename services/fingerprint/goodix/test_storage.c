@@ -25,7 +25,7 @@ static int fs_open(struct goodix_files *s, unsigned char *frame, const char *nam
     tz_file_open_req_t req={.cmd_id=TZ_FS_MSG_CMD_FILE_OPEN,.flags=flags};
     path(req.pathname,name);
     memcpy(frame,&req,sizeof(req));
-    assert(!storage_fs(s,frame,FILE_SERVICE_BUF_LEN));
+    assert(!storage_fs(s,frame,FILE_SERVICE_BUF_LEN,NULL));
     return ((tz_file_open_rsp_t *)frame)->ret;
 }
 
@@ -33,7 +33,7 @@ static void fs_close(struct goodix_files *s, unsigned char *frame, int handle)
 {
     tz_file_close_req_t req={.cmd_id=TZ_FS_MSG_CMD_FILE_CLOSE,.fd=handle};
     memcpy(frame,&req,sizeof(req));
-    assert(!storage_fs(s,frame,FILE_SERVICE_BUF_LEN));
+    assert(!storage_fs(s,frame,FILE_SERVICE_BUF_LEN,NULL));
     assert(((tz_file_close_rsp_t *)frame)->ret==0);
 }
 
@@ -52,14 +52,17 @@ static void cepheus_storage(struct goodix_files *s)
     assert(a>=0 && b>=0);
     tz_file_write_req_t write_req={.cmd_id=TZ_FS_MSG_CMD_FILE_WRITE,.fd=b,.buf={'g'},.count=1};
     memcpy(frame,&write_req,sizeof(write_req));
-    assert(!storage_fs(s,frame,sizeof(frame)) && ((tz_file_write_rsp_t *)frame)->ret==1);
+    struct goodix_fs_effect effect;
+    assert(!storage_fs(s,frame,sizeof(frame),&effect) && ((tz_file_write_rsp_t *)frame)->ret==1);
+    assert(effect.write && !effect.failed && effect.pending);
     fs_close(s,frame,a);
     fs_close(s,frame,b);
     b=fs_open(s,frame,group,O_RDONLY);
     assert(b>=0);
     tz_file_read_req_t read_req={.cmd_id=TZ_FS_MSG_CMD_FILE_READ,.fd=b,.count=2};
     memcpy(frame,&read_req,sizeof(read_req));
-    assert(!storage_fs(s,frame,sizeof(frame)));
+    assert(!storage_fs(s,frame,sizeof(frame),&effect));
+    assert(!effect.write && !effect.failed && !effect.pending);
     const tz_file_read_rsp_t *reply=(const void *)frame;
     assert(reply->ret==1 && reply->buf[0]=='g');
     fs_close(s,frame,b);
@@ -72,7 +75,8 @@ static void cepheus_storage(struct goodix_files *s)
     assert(a>=0);
     write_req.fd=a;
     memcpy(frame,&write_req,sizeof(write_req));
-    assert(!storage_fs(s,frame,sizeof(frame)) && ((tz_file_write_rsp_t *)frame)->ret==-1);
+    assert(!storage_fs(s,frame,sizeof(frame),&effect) && ((tz_file_write_rsp_t *)frame)->ret==-1);
+    assert(!effect.write && effect.failed && effect.pending);
     fs_close(s,frame,a);
     s->cepheus=false;
     puts("PASS: Cepheus callback paths are isolated and append respects the file size cap");

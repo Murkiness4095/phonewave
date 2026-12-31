@@ -37,6 +37,19 @@ struct goodix_files {
     bool cepheus;
 };
 
+struct goodix_fs_effect {
+    bool write, failed, pending;
+};
+
+static int storage_open_dir(const char *path,int create)
+{
+    if (create && mkdir(path,0700) && errno!=EEXIST) return -1;
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    struct stat st;
+    if (fd>=0 && create && (fstat(fd,&st) || st.st_uid!=0 || (st.st_mode&077))) {close(fd);errno=EACCES;return -1;}
+    return fd;
+}
+
 /* Which directory a TA path names: 0 calibration (read-only), 1 private
  * store, -1 denied. The basename is copied to name. */
 static int storage_name(const struct goodix_files *s,const char *path,char name[80])
@@ -145,18 +158,20 @@ static int storage_rename(struct goodix_files *s,const char *from,const char *to
     if (renameat(s->store,a,s->store,b)) return -1;
     return fsync(s->store);
 }
-static int storage_fs(struct goodix_files *s,void *mem,size_t size)
+static int storage_fs(struct goodix_files *s,void *mem,size_t size,struct goodix_fs_effect *effect)
 {
     unsigned char req[FILE_SERVICE_BUF_LEN];
     if (size<sizeof(req)) return -EINVAL;
     memcpy(req,mem,sizeof(req));
     uint32_t cmd;memcpy(&cmd,req,4);memset(mem,0,size);memcpy(mem,&cmd,4);
     int ret=-1;size_t result_offset=4;errno=EACCES;
+    bool mutating=false,changed=false;
     switch (cmd) {
     case TZ_FS_MSG_CMD_FILE_OPEN: {
         const tz_file_open_req_t *r=(void *)req;
         storage_log(FILE_SERVICE_ID,cmd,r->pathname);
         if (r->flags&~(O_ACCMODE|O_CREAT|O_TRUNC|O_APPEND|O_EXCL) || (r->flags&O_ACCMODE)==O_ACCMODE) {errno=EINVAL;break;}
+        mutating=(r->flags&O_ACCMODE)!=O_RDONLY || (r->flags&(O_CREAT|O_TRUNC));
         int slot=0;while (slot<8 && s->files[slot]>=0) slot++;
         if (slot==8) {errno=EMFILE;break;}
         int fd=storage_openat(s,r->pathname,r->flags);
@@ -171,7 +186,8 @@ static int storage_fs(struct goodix_files *s,void *mem,size_t size)
         const tz_file_close_req_t *r=(void *)req;int fd=storage_fd(s,r->fd);
         if (fd<0) break;
         ret=0;
-        if (s->sync_on_close[r->fd-100] && (fsync(fd) || (s->cepheus && fsync(s->store)))) ret=-1;
+        mutating=s->sync_on_close[r->fd-100];
+        if (mutating && (fsync(fd) || (s->cepheus && fsync(s->store)))) ret=-1;
         int e=errno;
         if (close(fd) && !ret) {ret=-1;e=errno;}
         s->files[r->fd-100]=-1;errno=e;break;
@@ -195,6 +211,7 @@ static int storage_fs(struct goodix_files *s,void *mem,size_t size)
     }
     case TZ_FS_MSG_CMD_FILE_WRITE: {
         const tz_file_write_req_t *r=(void *)req;int fd=storage_fd(s,r->fd);
+        mutating=true;
         if (fd<0) break;
         int flags=fcntl(fd,F_GETFL);
         if (flags<0) break;
@@ -210,10 +227,13 @@ static int storage_fs(struct goodix_files *s,void *mem,size_t size)
         }
         if (r->count>sizeof(r->buf) || pos+(off_t)r->count>GOODIX_STORE_LIMIT) {errno=EFBIG;break;}
         do {ret=write(fd,r->buf,r->count);} while (ret<0 && errno==EINTR);
+        if (effect && ret>=0 && (uint32_t)ret!=r->count) {errno=EIO;ret=-1;}
+        changed=ret>0;
         break;
     }
     case TZ_FS_MSG_CMD_FILE_SYNC: {
         const tz_file_sync_req_t *r=(void *)req;int fd=storage_fd(s,r->fd);
+        mutating=true;
         if (fd>=0) ret=fsync(fd);
         break;
     }
@@ -233,11 +253,13 @@ static int storage_fs(struct goodix_files *s,void *mem,size_t size)
     case TZ_FS_MSG_CMD_FILE_REMOVE:
     case TZ_FS_MSG_CMD_FILE_UNLINK: {
         const tz_file_unlink_req_t *r=(void *)req;
-        storage_log(FILE_SERVICE_ID,cmd,r->pathname);ret=storage_unlink(s,r->pathname);break;
+        storage_log(FILE_SERVICE_ID,cmd,r->pathname);ret=storage_unlink(s,r->pathname);
+        mutating=ret==0 || errno!=ENOENT;changed=ret==0;break;
     }
     case TZ_FS_MSG_CMD_FILE_RENAME: {
         const tz_file_rename_req_t *r=(void *)req;
-        storage_log(FILE_SERVICE_ID,cmd,r->oldfilename);ret=storage_rename(s,r->oldfilename,r->newfilename);break;
+        storage_log(FILE_SERVICE_ID,cmd,r->oldfilename);ret=storage_rename(s,r->oldfilename,r->newfilename);
+        mutating=true;changed=ret==0;break;
     }
     case TZ_FS_MSG_CMD_FILE_MKDIR: {
         /* Only the template root itself exists; it is the private store. */
@@ -250,7 +272,12 @@ static int storage_fs(struct goodix_files *s,void *mem,size_t size)
         break;
     }
     case TZ_FS_MSG_CMD_FILE_GET_ERRNO:ret=s->last_errno;break;
-    default:fprintf(stderr,"storage: unsupported FS command=%#x\n",cmd);errno=ENOSYS;break;
+    default:fprintf(stderr,"storage: unsupported FS command=%#x\n",cmd);errno=ENOSYS;mutating=true;break;
+    }
+    if (effect) {
+        *effect=(struct goodix_fs_effect){.write=changed,.failed=ret<0 && mutating};
+        for (size_t i=0;i<sizeof(s->files)/sizeof(*s->files);i++)
+            if (s->files[i]>=0 && s->sync_on_close[i]) effect->pending=true;
     }
     if (ret<0) s->last_errno=errno;
     memcpy((char *)mem+result_offset,&ret,4);
