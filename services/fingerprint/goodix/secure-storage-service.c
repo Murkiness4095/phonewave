@@ -101,7 +101,7 @@ static qcomtee_result_t dispatch(struct qcomtee_object *o,qcomtee_op_t op,struct
     uint8_t *memory=qcomtee_memory_object_addr(l->memory);int ret;char name[80];
     if(l->id==0x2000)ret=s->authenticated?secure_rpmb_authenticated(memory,l->size,rpmb_io,s):secure_rpmb(memory,l->size,rpmb_io,s);
     else if(l->id==0x0b)ret=secure_time(memory,l->size);
-    else if(storage_name((char *)memory+4,name)>=0){
+    else if(storage_name(&s->goodix.fs,(char *)memory+4,name)>=0){
         struct goodix_listener compatible={.memory=l->memory,.storage=&s->goodix,.size=l->size,.id=l->id};
         ret=storage_gp(&compatible);
     }else if(s->uff_cache>=0 && gp_name((char *)memory+4,name)==0){
@@ -145,7 +145,7 @@ int main(int argc,char **argv)
     if(argc!=1 || geteuid() || prctl(PR_SET_DUMPABLE,0))return 2;
     umask(077);struct sigaction action={.sa_handler=stop};
     sigemptyset(&action.sa_mask);sigaction(SIGTERM,&action,NULL);sigaction(SIGINT,&action,NULL);signal(SIGPIPE,SIG_IGN);
-    struct service s={.store={.base=-1,.persist=-1,.data=-1},.goodix={.calibration=-1,.store=-1},.uff_cache=-1,.gpfs_marker=-1,.rpmb=-1,.lock=-1};int ret=1;
+    struct service s={.store={.base=-1,.persist=-1,.data=-1},.goodix={.fs={.calibration=-1,.store=-1}},.uff_cache=-1,.gpfs_marker=-1,.rpmb=-1,.lock=-1};int ret=1;
     /* Fixed deployment paths: the daemon cannot be directed at arbitrary
      * partitions or a different private credential store through argv/env. */
     s.lock=open("/var/lib/goodix-secure-storage/listener.lock",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
@@ -161,14 +161,14 @@ int main(int argc,char **argv)
     if(s.authenticated){s.store.canonical=1;s.store.persist=fcntl(s.store.base,F_DUPFD_CLOEXEC,3);}
     else s.store.persist=private_directory("/var/lib/goodix-secure-storage/persist");
     s.store.data=private_directory("/var/lib/goodix-secure-storage/data");
-    s.goodix.store=private_directory("/var/lib/phonewave-fingerprint/templates");
+    s.goodix.fs.store=private_directory("/var/lib/phonewave-fingerprint/templates");
     s.uff_cache=private_directory("/var/lib/phonewave-fingerprint/secure-cache");
-    s.goodix.calibration=storage_open_dir("/var/lib/phonewave-fingerprint/calibration",0);
-    if(s.store.persist<0 || s.store.data<0 || s.goodix.store<0 || s.uff_cache<0 ||
-       (s.goodix.calibration<0 && errno!=ENOENT))goto done;
+    s.goodix.fs.calibration=storage_open_dir("/var/lib/phonewave-fingerprint/calibration",0);
+    if(s.store.persist<0 || s.store.data<0 || s.goodix.fs.store<0 || s.uff_cache<0 ||
+       (s.goodix.fs.calibration<0 && errno!=ENOENT))goto done;
     /* JIIOV's worker keeps its calibration copy and template chunks in the
      * same two folders; its GPFS requests come here while this runs. */
-    fs.directory=s.goodix.calibration;fs.storage_directory=s.goodix.store;
+    fs.directory=s.goodix.fs.calibration;fs.storage_directory=s.goodix.fs.store;
     s.rpmb=open("/dev/bsg/0:0:0:49476",O_RDWR|O_CLOEXEC|O_NOFOLLOW);
     if(s.rpmb<0 || fstat(s.rpmb,&st) || !S_ISCHR(st.st_mode))goto done;
     s.root=qcomtee_object_root_init("/dev/tee0",ioctl,NULL,NULL);if(!s.root)goto done;
@@ -215,7 +215,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<3;i++)if(s.listeners[i])qcomtee_object_refs_dec(&s.listeners[i]->callback);
     if(s.env)qcomtee_object_refs_dec(s.env);
     if(s.root)qcomtee_object_refs_dec(s.root);
-    int fds[]={s.lock,s.rpmb,s.store.base,s.store.persist,s.store.data,s.goodix.store,s.goodix.calibration,s.uff_cache};
+    int fds[]={s.lock,s.rpmb,s.store.base,s.store.persist,s.store.data,s.goodix.fs.store,s.goodix.fs.calibration,s.uff_cache};
     for(unsigned i=0;i<sizeof(fds)/sizeof(*fds);i++)if(fds[i]>=0)close(fds[i]);
     return ret;
 }

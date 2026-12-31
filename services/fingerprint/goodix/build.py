@@ -145,7 +145,7 @@ def main():
                 "output_sha256": sha(output / "goodix-probe"), "firmware": record}
     (output / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     storage_includes = [mink / "listeners/libfsservice" / p for p in ("fs", "gpfs", "cmn")]
-    worker_inputs = set(inputs) | {SOURCE / "goodix-storage.h"}
+    worker_inputs = set(inputs) | {SOURCE / "goodix-storage.h", SOURCE / "goodix-files.h"}
     for path in storage_includes:
         worker_inputs.update(path.glob("*.h"))
     gatekeeper_sources = [SOURCE.parent / "gatekeeper/gatekeeper-worker.c", SOURCE / "gatekeeper-qcomtee.c",
