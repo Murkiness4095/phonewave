@@ -438,6 +438,14 @@ struct Sample {
     id: u32,
     total: u32,
 }
+fn enroll_progress(stages: u32, sample: Sample) -> std::ops::RangeInclusive<u32> {
+    let completed = if sample.code != 0 {
+        stages
+    } else {
+        (20 * sample.total.saturating_sub(sample.remaining) / sample.total).min(19)
+    };
+    stages + 1..=completed
+}
 struct Native {
     operation: String,
     state: NState,
@@ -1167,6 +1175,9 @@ impl Bridge {
                     return emit(if rest { "power 2" } else { "power 0" });
                 }
                 let (code, id) = result.unwrap();
+                for stage in enroll_progress(stages, sample) {
+                    emit(&format!("progress {stage}"))?;
+                }
                 emit("progress 20")?;
                 return emit(&format!("result {code} {id}"));
             }
@@ -1175,13 +1186,9 @@ impl Bridge {
             if sample.code == 3 {
                 emit("retry")?;
             }
-            if sample.code == 0 {
-                let progress =
-                    (20 * sample.total.saturating_sub(sample.remaining) / sample.total).min(19);
-                if progress > stages {
-                    stages = progress;
-                    emit(&format!("progress {progress}"))?;
-                }
+            for stage in enroll_progress(stages, sample) {
+                emit(&format!("progress {stage}"))?;
+                stages = stage;
             }
         }
         fail("contact limit exceeded")
@@ -1319,6 +1326,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enrollment_reports_every_crossed_stage_without_counting_rejected_samples() {
+        let sample = Sample {
+            code: 0,
+            remaining: 12,
+            id: 77,
+            total: 15,
+        };
+        assert_eq!(enroll_progress(2, sample).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(enroll_progress(4, sample).count(), 0);
+        assert_eq!(enroll_progress(2, Sample { code: 3, ..sample }).count(), 0);
+        let last = Sample {
+            remaining: 0,
+            ..sample
+        };
+        assert_eq!(enroll_progress(18, last).collect::<Vec<_>>(), [19]);
+    }
     #[test]
     fn denial_is_the_shallowest_deniald_below_the_leader() {
         // 1 greeter worker, 2 session script, 3 Denial, 5 a Denial nested in it
