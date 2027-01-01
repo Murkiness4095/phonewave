@@ -87,7 +87,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         assert(size == 132);
         f->comparisons++;
         assert(p[7] == 0 && p[9] == 1);
-        if (((const uint8_t *)p)[0x58] != 2) return 1141;
+        assert(((const uint8_t *)p)[0x58] == 2);
         p[11] = f->gid;
         p[12] = f->id;
         p[13] = f->decoy;
@@ -173,9 +173,12 @@ int main(void)
     f = (struct fixture){.match_status = 0x3f0};
     w = operate(&f, 0);
     assert(w.identifier == 0 && w.code == 1);
-    f = (struct fixture){.match_status = 1141};
+    f = (struct fixture){.match_status = 1008};
     w = operate(&f, 0);
     assert(w.identifier == 0 && w.code == 1);
+    f = (struct fixture){.match_status = 1141, .gid = GOODIX_NATIVE_GROUP, .id = 77};
+    w = operate(&f, 1141);
+    assert(w.identifier == 0);
     f = (struct fixture){.match_status = 0x3f0, .detail = 0x3f5};
     w = operate(&f, 0);
     assert(w.identifier == 0 && w.code == 3);
