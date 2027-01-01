@@ -86,6 +86,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
     case 102:
         assert(size == 132);
         f->comparisons++;
+        if (((const uint8_t *)p)[0x58] != 2) return 1141;
         p[11] = f->gid;
         p[12] = f->id;
         p[13] = f->decoy;

@@ -253,6 +253,7 @@ static int add_image(struct goodix_worker *w, uint32_t *remaining, uint32_t *id)
 static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
 {
     uint32_t packet[MATCH_WORDS] = {0, 1001, 2};
+    if (GFCEP) ((uint8_t *)packet)[0x58] = 2;
     int ret = send_packet(w, packet, sizeof(packet));
 #ifdef GOODIX_GFCEP
     if (!ret) {
