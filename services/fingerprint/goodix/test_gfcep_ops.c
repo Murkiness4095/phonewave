@@ -5,9 +5,9 @@
 #include <string.h>
 
 struct fixture {
-    unsigned step, releases, finishes, cleared, captures, comparisons, saves, removals;
+    unsigned step, releases, finishes, cleared, resets, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
-    int exposure_status, capture_status, match_status, enrollment_status, save_status;
+    int reset_status, exposure_status, capture_status, match_status, enrollment_status, save_status;
     bool awake, exposure_set, enroll, cancel, enrolled, no_broker;
 };
 
@@ -21,7 +21,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->awake = true;
         break;
     case 345:
-        assert(f->awake && f->step && size == 28 && p[4] == 1 && !p[5] && !p[6]);
+        assert(f->awake && f->resets == f->captures + 1 && size == 28 && p[4] == 1 && !p[5] && !p[6]);
         f->exposure_set = true;
         return f->exposure_status;
     case 201:
@@ -107,6 +107,14 @@ static int exchange(void *data, uint32_t *p, size_t size)
     return 0;
 }
 
+static int reset(void *data)
+{
+    struct fixture *f = data;
+    assert(f->awake && f->step && !f->exposure_set);
+    f->resets++;
+    return f->reset_status;
+}
+
 static int control(void *data, char *line, size_t size, int timeout)
 {
     struct fixture *f = data;
@@ -130,7 +138,7 @@ static struct goodix_worker operate(struct fixture *f, int want)
     FILE *records = tmpfile();
     assert(records);
     struct goodix_worker w = {
-        .context = f, .exchange = exchange, .control = control, .records = records,
+        .context = f, .exchange = exchange, .reset = reset, .control = control, .records = records,
         .authorize = f->no_broker ? NULL : authorize,
     };
     assert(!goodix_worker_prepare(&w));
@@ -166,6 +174,10 @@ int main(void)
     f = (struct fixture){.capture_status = 0x448};
     w = operate(&f, 0);
     assert(f.captures == 1 && !f.comparisons && w.identifier == 0 && w.code == 3);
+
+    f = (struct fixture){.enroll = true, .reset_status = -EIO};
+    w = operate(&f, -EIO);
+    assert(f.resets == 1 && !f.exposure_set && !f.captures && !f.saves && w.identifier == 0);
 
     f = (struct fixture){.enroll = true, .exposure_status = 1120};
     w = operate(&f, 1120);

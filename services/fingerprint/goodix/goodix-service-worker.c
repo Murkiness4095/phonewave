@@ -67,6 +67,17 @@ struct worker_device {
     bool powered,cleanup_ok;
 };
 
+#ifdef GOODIX_GFCEP
+static int worker_reset(void *opaque)
+{
+    struct worker_device *d = opaque;
+    if (ioctl(d->control, TEE_FP_IOC_RESET) == 0) return 0;
+    int ret = -errno;
+    fprintf(stderr, "Goodix sensor reset after wake failed: %d\n", ret);
+    return ret;
+}
+#endif
+
 static int64_t milliseconds(void)
 {
     struct timespec now;
@@ -415,6 +426,9 @@ static int worker_run(const char *firmware,const char *operation,uint32_t identi
 #endif
     };
     d.operation=(struct goodix_worker){.context=&d,.exchange=worker_exchange,
+#ifdef GOODIX_GFCEP
+        .reset=worker_reset,
+#endif
         .control=worker_control,.hat=worker_hat,.contact=worker_contact,.records=records,
         .project=worker_project};
     if ((enroll || !strcmp(operation,"check-enroll")) && worker_hat_fd<0 && authorization_available())

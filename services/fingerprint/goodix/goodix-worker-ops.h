@@ -13,6 +13,7 @@
 struct goodix_worker {
     void *context;
     int (*exchange)(void *, uint32_t *, size_t);
+    int (*reset)(void *);
     int (*control)(void *, char *, size_t, int);
     int (*hat)(void *, uint8_t[GOODIX_HAT_SIZE]);
     int (*authorize)(void *, uint64_t, uint8_t[GOODIX_HAT_SIZE]);

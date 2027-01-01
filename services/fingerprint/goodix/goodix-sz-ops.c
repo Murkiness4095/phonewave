@@ -94,7 +94,10 @@ static int wake(struct goodix_worker *w)
 {
     if (!w->sleeping) return 0;
     uint32_t packet[WAKE_WORDS] = {0, 1002, 9};
-    return send_packet(w, packet, sizeof(packet));
+    int ret = send_packet(w, packet, sizeof(packet));
+    /* The stock HAL resets after waking an initialized Cepheus sensor. */
+    if (!ret && GFCEP && w->initialized) ret = w->reset(w->context);
+    return ret;
 }
 
 int goodix_worker_prepare(struct goodix_worker *w)
