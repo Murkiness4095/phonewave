@@ -253,13 +253,19 @@ static int add_image(struct goodix_worker *w, uint32_t *remaining, uint32_t *id)
 static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
 {
     uint32_t packet[MATCH_WORDS] = {0, 1001, 2};
-    if (GFCEP) ((uint8_t *)packet)[0x58] = 2;
+    if (GFCEP) {
+        packet[7] = w->attempt;
+        packet[9] = 1;
+        ((uint8_t *)packet)[0x58] = 2;
+    }
     int ret = send_packet(w, packet, sizeof(packet));
 #ifdef GOODIX_GFCEP
     if (!ret) {
         if (packet[11] != GOODIX_NATIVE_GROUP || !contains(w->ids, w->count, packet[12]))
             ret = -EPROTO;
         else { *id = packet[12]; *code = 0; }
+    } else if (ret == 1008 || ret == 1014 || ret == 1141) {
+        *id = 0; *code = 1; ret = 0;
     } else if (ret == 0x3f0) {
         switch (packet[14]) {
         case 0: case 0x3f0:
