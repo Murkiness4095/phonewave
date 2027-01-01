@@ -143,28 +143,26 @@ static int chipone_request(void *buf, size_t size)
 
 static int gfcep_request(void *buf, size_t size)
 {
-	uint32_t cmd, moved;
+	uint32_t cmd, moved = 0;
+	int store = storage_open_dir(GFCEP_STORE_DIR, 1);
+	int store_err = store < 0 ? (errno ? errno : EIO) : 0;
+	errno = 0;
+	int calibration = storage_open_dir(GFCEP_CALIBRATION_DIR, 0);
+	int cal_err = calibration < 0 && errno != ENOENT ? (errno ? errno : EIO) : 0;
 	struct goodix_files fs = {
 		.cepheus = true,
-		.store = storage_open_dir(GFCEP_STORE_DIR, 1),
-		.calibration = storage_open_dir(GFCEP_CALIBRATION_DIR, 0),
+		.store = store,
+		.calibration = calibration,
 		.files = { -1, -1, -1, -1, -1, -1, -1, -1 },
 	};
 	int error;
 
 	memcpy(&cmd, buf, sizeof(cmd));
-	if (fs.calibration < 0 && errno != ENOENT) {
-		error = errno ? errno : EIO;
+	if (store_err || cal_err) {
+		error = store_err ? store_err : cal_err;
 		memset(buf, 0, size);
 		memcpy(buf, &cmd, sizeof(cmd));
 		((tz_gpfile_err_rsp_t *)buf)->err = error;
-		moved = 0;
-	} else if (fs.store < 0) {
-		error = errno ? errno : EIO;
-		memset(buf, 0, size);
-		memcpy(buf, &cmd, sizeof(cmd));
-		((tz_gpfile_err_rsp_t *)buf)->err = error;
-		moved = 0;
 	} else {
 		error = gfcep_gp_serve(&fs, buf, size, &moved);
 	}
