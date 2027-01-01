@@ -163,14 +163,14 @@ int secure_gpfs(struct secure_store *s,void *memory,size_t size)
     const tz_gpfile_write_req_t *w=(void *)request;
     const tz_gpfile_read_req_t *r=(void *)request;
     char dir[COMPONENT],file[COMPONENT];int src=-1,d=-1;
-    int write=cmd==5 || cmd==9,persist=cmd>=8;
-    if(cmd==6 || cmd==7 || (s->canonical && (cmd==10 || cmd==11))){
+    int write=cmd==1 || cmd==5 || cmd==9,persist=cmd>=8;
+    if(cmd==2 || cmd==3 || cmd==6 || cmd==7 || (s->canonical && (cmd==10 || cmd==11))){
         int ret=names(r->pathname,dir,file);if(ret){error=-ret;goto done;}
         int canonical=persist && s->canonical;
         d=canonical?canonical_dir(s->persist,dir,0):private_dir(s->data,dir,0);
         if(d<0){error=errno;goto done;}
         src=regular(d,file,!canonical);if(src<0){error=errno;goto done;}
-        if(cmd==6 || cmd==10){
+        if(cmd==2 || cmd==6 || cmd==10){
             if(unlinkat(d,file,0) || fsync(d)){error=errno;goto done;}
         }else{
             const tz_gpfile_rename_req_t *rename=(void *)request;
@@ -184,7 +184,7 @@ int secure_gpfs(struct secure_store *s,void *memory,size_t size)
         }
         error=0;goto done;
     }
-    if(cmd!=4 && cmd!=5 && cmd!=8 && cmd!=9)goto done;
+    if(cmd!=0 && cmd!=1 && cmd!=4 && cmd!=5 && cmd!=8 && cmd!=9)goto done;
     int ret=names(r->pathname,dir,file);if(ret){error=-ret;goto done;}
     if(r->offset<0 || r->count>TZ_GPFS_FILE_SIZE || (uint64_t)r->offset+r->count>FILE_LIMIT){error=EINVAL;goto done;}
     src=source(s,persist,dir,file);

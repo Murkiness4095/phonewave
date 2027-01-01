@@ -14,6 +14,7 @@
 #undef MSGV
 #undef MSGD
 #include "gpfs_msg.h"
+#include "gfcep-gpfs.h"
 static void put(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=n>>(8*i);}
 static uint32_t get(uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static int io_calls;
@@ -173,5 +174,61 @@ int main(int argc,char **argv)
     memset(tbuf,0xaa,sizeof(tbuf));put(tbuf,0x999u);
     assert(!secure_time(tbuf,sizeof(tbuf)) && get(tbuf)==0x999u && (int32_t)get(tbuf+4)==-1);
     puts("PASS: QTEE time service replies for UTC, systime, ms, end and unknown commands");
+
+    /* Legacy GPFS 0..3 on secure_gpfs() targets private data only. */
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=1;strcpy(w->pathname,"Legacy/File");w->count=4;memcpy(w->buf,"abcd",4);
+    assert(!secure_gpfs(&s,memory,GPFILE_SERVICE_BUF_LEN) && !r->err && r->num_bytes_read==4);
+    content(s.data,"Legacy/File","abcd");
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=0;strcpy(w->pathname,"Legacy/File");w->count=4;
+    assert(!secure_gpfs(&s,memory,GPFILE_SERVICE_BUF_LEN) && !r->err && r->num_bytes_read==4 && !memcmp(r->buf,"abcd",4));
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);rename->cmd_id=3;strcpy(rename->from,"Legacy/File");strcpy(rename->to,"Legacy/Moved");
+    assert(!secure_gpfs(&s,memory,GPFILE_SERVICE_BUF_LEN) && !r->err);
+    content(s.data,"Legacy/Moved","abcd");
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=2;strcpy(w->pathname,"Legacy/Moved");
+    assert(!secure_gpfs(&s,memory,GPFILE_SERVICE_BUF_LEN) && !r->err);
+    puts("PASS: legacy GPFS 0..3 operate on the private data store");
+
+    /* Cepheus Goodix legacy GPFS 0..3 routes to the shared private store. */
+    assert(!mkdir("gfcep-store",0700) && !mkdir("gfcep-cal",0700));
+    struct goodix_files gf={
+        .cepheus=true,
+        .store=open("gfcep-store",O_RDONLY|O_DIRECTORY),
+        .calibration=open("gfcep-cal",O_RDONLY|O_DIRECTORY),
+        .files={-1,-1,-1,-1,-1,-1,-1,-1},
+    };
+    assert(gf.store>=0 && gf.calibration>=0);
+    uint32_t moved=0;
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=1;strcpy(w->pathname,"/data/vendor/goodix/enroll_raw.so");
+    w->count=5;memcpy(w->buf,"hello",5);
+    assert(gfcep_gp_request(memory));
+    assert(!gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved) && moved==5 && !r->err);
+    content(gf.store,"p-enroll_raw.so","hello");
+    /* Backup and offset=0 truncation. */
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=1;strcpy(w->pathname,"/data/vendor/goodix/enroll_raw.so");
+    w->count=2;w->backup=1;memcpy(w->buf,"hi",2);
+    assert(!gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved) && moved==2 && !r->err);
+    content(gf.store,"p-enroll_raw.so","hi");
+    content(gf.store,"p-enroll_raw.so.bak","hello");
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=0;strcpy(w->pathname,"/data/vendor/goodix/enroll_raw.so");w->count=5;
+    assert(!gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved) && moved==2 && !r->err && !memcmp(r->buf,"hi",2));
+    /* Calibration path is read-only; traversal and newer commands denied. */
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=1;strcpy(w->pathname,"/mnt/vendor/persist/goodix/cali_data.so");w->count=1;w->buf[0]='x';
+    assert(gfcep_gp_request(memory));
+    assert(gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved)==EROFS && r->err==EROFS);
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=1;strcpy(w->pathname,"/data/vendor/goodix/../escape");
+    assert(!gfcep_gp_request(memory));
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=5;strcpy(w->pathname,"/data/vendor/goodix/enroll_raw.so");
+    assert(!gfcep_gp_request(memory));
+    /* Rename and remove. */
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);rename->cmd_id=3;
+    strcpy(rename->from,"/data/vendor/goodix/enroll_raw.so");
+    strcpy(rename->to,"/data/vendor/goodix/cepheus/moved.so");
+    assert(!gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved) && !r->err);
+    content(gf.store,"g-moved.so","hi");
+    memset(memory,0,GPFILE_SERVICE_BUF_LEN);w->cmd_id=2;strcpy(w->pathname,"/data/vendor/goodix/cepheus/moved.so");
+    assert(!gfcep_gp_serve(&gf,memory,GPFILE_SERVICE_BUF_LEN,&moved) && !r->err);
+    puts("PASS: Cepheus Goodix legacy GPFS 0..3 stay confined to the shared store");
+    close(gf.calibration);close(gf.store);
+
     free(rpmb);free(memory);close(s.base);close(s.persist);close(s.data);return 0;
 }

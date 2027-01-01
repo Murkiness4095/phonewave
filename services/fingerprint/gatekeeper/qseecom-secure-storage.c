@@ -31,6 +31,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "../chipone/chipone-gpfs.h"
+#include "../goodix/gfcep-gpfs.h"
 #include "gpfs_msg.h"
 #include "secure-storage.h"
 
@@ -140,6 +141,41 @@ static int chipone_request(void *buf, size_t size)
 	return 0;
 }
 
+static int gfcep_request(void *buf, size_t size)
+{
+	uint32_t cmd, moved;
+	struct goodix_files fs = {
+		.cepheus = true,
+		.store = storage_open_dir(GFCEP_STORE_DIR, 1),
+		.calibration = storage_open_dir(GFCEP_CALIBRATION_DIR, 0),
+		.files = { -1, -1, -1, -1, -1, -1, -1, -1 },
+	};
+	int error;
+
+	memcpy(&cmd, buf, sizeof(cmd));
+	if (fs.calibration < 0 && errno != ENOENT) {
+		error = errno ? errno : EIO;
+		memset(buf, 0, size);
+		memcpy(buf, &cmd, sizeof(cmd));
+		((tz_gpfile_err_rsp_t *)buf)->err = error;
+		moved = 0;
+	} else if (fs.store < 0) {
+		error = errno ? errno : EIO;
+		memset(buf, 0, size);
+		memcpy(buf, &cmd, sizeof(cmd));
+		((tz_gpfile_err_rsp_t *)buf)->err = error;
+		moved = 0;
+	} else {
+		error = gfcep_gp_serve(&fs, buf, size, &moved);
+	}
+	fprintf(stderr, "gfcep GPFS command=%u status=%d bytes=%u\n", cmd, error, moved);
+	if (fs.calibration >= 0)
+		close(fs.calibration);
+	if (fs.store >= 0)
+		close(fs.store);
+	return 0;
+}
+
 static void *listener_run(void *arg)
 {
 	struct listener *l = arg;
@@ -176,6 +212,8 @@ static void *listener_run(void *arg)
 			ret = secure_time(buf, l->size);
 		} else if (chipone_gp_request(buf)) {
 			ret = chipone_request(buf, l->size);
+		} else if (gfcep_gp_request(buf)) {
+			ret = gfcep_request(buf, l->size);
 		} else {
 			ret = secure_gpfs(&s->store, buf, l->size);
 		}
