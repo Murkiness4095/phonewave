@@ -174,8 +174,8 @@ int main(void)
     w = operate(&f, 0);
     assert(w.identifier == 0 && w.code == 1);
     f = (struct fixture){.match_status = 1141, .gid = GOODIX_NATIVE_GROUP, .id = 77};
-    w = operate(&f, 1141);
-    assert(w.identifier == 0);
+    w = operate(&f, 0);
+    assert(w.identifier == 0 && w.code == 3);
     f = (struct fixture){.match_status = 0x3f0, .detail = 0x3f5};
     w = operate(&f, 0);
     assert(w.identifier == 0 && w.code == 3);
