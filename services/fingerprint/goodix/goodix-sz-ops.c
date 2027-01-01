@@ -117,9 +117,8 @@ int goodix_worker_prepare(struct goodix_worker *w)
     uint32_t algorithm[INIT_WORDS] = {0, 1001, 0};
     algorithm[0x24 / 4] = 1;
     if (!ret) ret = send_packet(w, algorithm, sizeof(algorithm));
-    /* The app refuses to initialize without its factory calibration
-     * (1094); reaching here means it has it. */
-    if (!ret) w->calibration_state = 1;
+    /* The Cepheus SZAlgo reply reports SPMT separately from command status. */
+    if (!ret) w->calibration_state = !GFCEP || algorithm[9] != 0;
     clear(algorithm, sizeof(algorithm));
     if (!ret && !GFCEP) ret = simple(w, 1000, 13);
     if (!ret) ret = goodix_worker_sleep(w);

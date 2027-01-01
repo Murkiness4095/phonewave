@@ -8,7 +8,7 @@ struct fixture {
     unsigned step, releases, finishes, cleared, resets, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
     int reset_status, exposure_status, capture_status, match_status, enrollment_status, save_status;
-    bool awake, exposure_set, enroll, cancel, enrolled, no_broker;
+    bool awake, exposure_set, enroll, cancel, enrolled, no_broker, spmt_failed;
 };
 
 static int exchange(void *data, uint32_t *p, size_t size)
@@ -33,6 +33,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         break;
     case 100:
         assert(size == 40 && p[9] == 1);
+        p[9] = !f->spmt_failed;
         break;
     case 0:
         assert(size == 288 && p[7] == GOODIX_NATIVE_GROUP);
@@ -142,6 +143,7 @@ static struct goodix_worker operate(struct fixture *f, int want)
         .authorize = f->no_broker ? NULL : authorize,
     };
     assert(!goodix_worker_prepare(&w));
+    assert(w.calibration_state == !f->spmt_failed);
     assert(goodix_worker_operate(&w, f->enroll ? "enroll" : "verify", 0) == want);
     assert(w.sleeping && f->finishes == !f->enroll && f->cleared == f->enroll);
     assert(f->releases == !(f->enrollment_status || f->no_broker));
@@ -153,6 +155,10 @@ int main(void)
 {
     struct fixture f = {.gid = GOODIX_NATIVE_GROUP, .id = 77};
     struct goodix_worker w = operate(&f, 0);
+    assert(w.identifier == 77 && w.code == 0);
+
+    f = (struct fixture){.gid = GOODIX_NATIVE_GROUP, .id = 77, .spmt_failed = true};
+    w = operate(&f, 0);
     assert(w.identifier == 77 && w.code == 0);
 
     f = (struct fixture){.gid = GOODIX_NATIVE_GROUP, .id = 99, .decoy = 77};
