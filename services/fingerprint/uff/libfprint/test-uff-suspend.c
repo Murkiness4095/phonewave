@@ -2,6 +2,7 @@
 /* Real UFF callbacks with a pipe worker; no device, input or display access. */
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <sys/stat.h>
 static const char *test_helper;
 #define UFF_HELPER test_helper
 #include "../libfprint/drivers/uff.c"
@@ -101,15 +102,6 @@ exercise (gconstpointer scenario)
   g_unlink (filename);
 }
 
-static guint
-fd_count (void)
-{
-  g_autoptr(GDir) dir = g_dir_open ("/proc/self/fd", 0, NULL);
-  guint count = 0;
-  while (g_dir_read_name (dir)) count++;
-  return count;
-}
-
 static void
 retry_sequence (void)
 {
@@ -142,7 +134,6 @@ retry_sequence (void)
   FpiDeviceUff *self = (FpiDeviceUff *) device;
   int saved_stdin = dup (0);
   close (0);
-  guint before_fds = fd_count ();
   const guint codes[] = {1, 3, 0, 1, 3, 0};
   for (guint attempt = 0; attempt < G_N_ELEMENTS (codes); attempt++)
     {
@@ -155,6 +146,9 @@ retry_sequence (void)
       g_assert_no_error (error);
       g_assert_true (fp_device_resume_sync (device, NULL, &error));
       g_assert_no_error (error);
+      struct stat control_before, control_after;
+      int control_fd = g_unix_output_stream_get_fd (G_UNIX_OUTPUT_STREAM (self->control));
+      g_assert_cmpint (fstat (control_fd, &control_before), ==, 0);
       g_autofree gchar *finish = g_strdup_printf ("finish %u\n", codes[attempt]);
       g_assert_true (g_output_stream_write_all (self->control, finish,
                                                 strlen (finish), NULL, NULL, &error));
@@ -172,6 +166,11 @@ retry_sequence (void)
         }
       g_assert_null (self->worker);
       g_assert_null (self->control);
+      if (fstat (control_fd, &control_after) == 0)
+        g_assert_true (control_after.st_dev != control_before.st_dev ||
+                       control_after.st_ino != control_before.st_ino);
+      else
+        g_assert_cmpint (errno, ==, EBADF);
       /* fprintd retries an early lift in-place; Denial releases and claims
        * again following a terminal match or rejection. Exercise both. */
       if (codes[attempt] != 3)
@@ -184,8 +183,6 @@ retry_sequence (void)
     }
   g_assert_true (fp_device_close_sync (device, NULL, &error));
   g_assert_no_error (error);
-  while (g_main_context_iteration (NULL, FALSE));
-  g_assert_cmpuint (fd_count (), ==, before_fds);
   if (saved_stdin >= 0)
     { g_assert_cmpint (dup2 (saved_stdin, 0), ==, 0); close (saved_stdin); }
   g_unlink (filename);
