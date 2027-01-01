@@ -1524,11 +1524,12 @@ mod tests {
 
     #[test]
     fn without_a_match_the_worker_rests_and_the_bridge_leaves_it() {
-        // It stays up after resting; the bridge must not wait for it.
-        let rest = "#!/bin/sh\necho 'UFW1 standby'\nread c; [ \"$c\" = activate ] || exit 2\necho 'UFW1 prepared'\nread c; [ \"$c\" = capture ] || exit 2\necho 'UFW1 captured'\necho 'UFW1 sample 1 100 0 0'\nread c; [ \"$c\" = rest ] || exit 2\necho 'UFW1 resting'\nsleep 3\n";
-        let start = Instant::now();
-        verify_with("rest", rest, HOLD).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2));
+        // The bridge must release the worker without waiting for it or killing it.
+        let rest = "#!/bin/sh\necho 'UFW1 standby'\nread c; [ \"$c\" = activate ] || exit 2\necho 'UFW1 prepared'\nread c; [ \"$c\" = capture ] || exit 2\necho 'UFW1 captured'\necho 'UFW1 sample 1 100 0 0'\nread c; [ \"$c\" = rest ] || exit 2\ntrap 'touch \"@/terminated\"; exit 2' TERM\necho 'UFW1 resting'\nread c\n";
+        verify_at("rest", rest, HOLD, None).unwrap();
+        let dir = scratch("rest");
+        assert!(!dir.join("terminated").exists());
+        std::fs::remove_dir_all(dir).unwrap();
         // A finger lifted before the image fails the attempt, and rests too.
         let early = "#!/bin/sh\necho 'DFP1 waiting'\necho 'DFP1 down 1'\nread c; [ \"$c\" = present ] || exit 2\necho 'DFP1 ready 1'\necho 'DFP1 lost 1'\nexit 2\n";
         let lifted = "#!/bin/sh\necho 'UFW1 standby'\nread c; [ \"$c\" = activate ] || exit 2\necho 'UFW1 prepared'\nsleep 0.3\nread c; [ \"$c\" = capture ] && read c; [ \"$c\" = rest ] || exit 2\ntouch @/rested\necho 'UFW1 resting'\nsleep 3\n";
