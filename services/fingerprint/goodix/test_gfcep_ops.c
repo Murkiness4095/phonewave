@@ -7,8 +7,8 @@
 struct fixture {
     unsigned step, releases, finishes, cleared, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
-    int capture_status, match_status, enrollment_status, save_status;
-    bool enroll, cancel, enrolled, no_broker;
+    int exposure_status, capture_status, match_status, enrollment_status, save_status;
+    bool awake, exposure_set, enroll, cancel, enrolled, no_broker;
 };
 
 static int exchange(void *data, uint32_t *p, size_t size)
@@ -18,7 +18,12 @@ static int exchange(void *data, uint32_t *p, size_t size)
     switch (100 * (p[1] - 1000) + p[2]) {
     case 209:
         assert(size == 28);
+        f->awake = true;
         break;
+    case 345:
+        assert(f->awake && f->step && size == 28 && p[4] == 1 && !p[5] && !p[6]);
+        f->exposure_set = true;
+        return f->exposure_status;
     case 201:
         assert(size == 44);
         p[7] = 5;
@@ -72,7 +77,9 @@ static int exchange(void *data, uint32_t *p, size_t size)
         assert(size == 40 && p[7] == GOODIX_NATIVE_GROUP);
         break;
     case 203:
+        assert(f->awake && f->exposure_set);
         assert(size == 40 && p[7] == 0 && p[8] == (f->enroll ? 1u : 2u));
+        f->exposure_set = false;
         f->captures++;
         return f->capture_status;
     case 102:
@@ -90,7 +97,9 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->releases++;
         break;
     case 200:
+        break;
     case 208:
+        f->awake = false;
         break;
     default:
         assert(!"unexpected command");
@@ -157,6 +166,10 @@ int main(void)
     f = (struct fixture){.capture_status = 0x448};
     w = operate(&f, 0);
     assert(f.captures == 1 && !f.comparisons && w.identifier == 0 && w.code == 3);
+
+    f = (struct fixture){.enroll = true, .exposure_status = 1120};
+    w = operate(&f, 1120);
+    assert(!f.captures && !f.saves && w.identifier == 0);
 
     f = (struct fixture){.enroll = true, .no_broker = true};
     w = operate(&f, -ENOKEY);

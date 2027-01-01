@@ -67,7 +67,7 @@ int goodix_wire_valid(const uint32_t *p, size_t size)
         default: return 0;
         }
     }
-    return 0;
+    return GFCEP && p[1] == 1003 && p[2] == 45 && size == 28;
 }
 
 static int send_packet(struct goodix_worker *w, uint32_t *p, size_t size)
@@ -158,6 +158,11 @@ int goodix_worker_database(struct goodix_worker *w)
 static int sensor_capture(struct goodix_worker *w, uint32_t mode)
 {
     int ret = wake(w);
+    if (!ret && GFCEP) {
+        /* XiaoMiSensor sets its normal exposure level before each capture. */
+        uint32_t exposure[7] = {0, 1003, 45, [4] = 1};
+        ret = send_packet(w, exposure, sizeof(exposure));
+    }
     uint32_t packet[10] = {0, 1002, 3};
     packet[8] = mode;
     if (!ret) ret = send_packet(w, packet, sizeof(packet));
