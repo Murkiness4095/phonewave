@@ -73,7 +73,7 @@ static int worker_reset(void *opaque)
     struct worker_device *d = opaque;
     if (ioctl(d->control, TEE_FP_IOC_RESET) == 0) return 0;
     int ret = -errno;
-    fprintf(stderr, "Goodix sensor reset after wake failed: %d\n", ret);
+    fprintf(stderr, "Goodix sensor reset failed: %d\n", ret);
     return ret;
 }
 #endif
