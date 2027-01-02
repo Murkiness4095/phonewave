@@ -28,19 +28,11 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->exposure_set = true;
         return f->exposure_status;
     case 201:
-        assert(size == 44);
-        assert(f->detector_attempts > f->detector_busy && "detect before detector initialization");
+        assert(size == 44 && f->predetect && f->detector_attempts > f->detector_busy);
         f->detected = true;
         p[7] = 5;
         break;
     case 202:
-        if (size == 28) {
-            assert(f->awake && f->predetect && !f->detected);
-            assert(!p[4] && !p[5] && !p[6]);
-            assert(f->detector_attempts == f->detector_resets);
-            if (++f->detector_attempts <= f->detector_busy) return 0x458;
-            return f->detector_status;
-        }
         assert(size == 288 && f->detected);
         break;
     case 100:
@@ -117,6 +109,9 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->releases++;
         break;
     case 200:
+        assert(size == 28 && f->awake && !f->detected);
+        if (++f->detector_attempts <= f->detector_busy) return 0x458;
+        if (f->detector_status) return f->detector_status;
         f->predetect = true;
         break;
     case 208:
@@ -200,6 +195,7 @@ static void test_detector_init(void)
         assert(goodix_worker_prepare(&w) == cases[i].want);
         assert(f.detector_attempts == cases[i].attempts && f.detector_resets == cases[i].resets);
         assert(w.initialized == !cases[i].want && f.detected == w.initialized);
+        assert(f.predetect == w.initialized);
     }
 }
 
