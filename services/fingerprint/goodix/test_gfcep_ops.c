@@ -7,7 +7,7 @@
 struct fixture {
     unsigned step, releases, finishes, cleared, resets, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
-    int reset_status, exposure_status, capture_status, match_status, enrollment_status, save_status;
+    int reset_status, exposure_status, capture_status, add_status, match_status, enrollment_status, save_status;
     bool awake, exposure_set, enroll, cancel, enrolled, no_broker, spmt_failed;
 };
 
@@ -60,7 +60,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->cleared++;
         break;
     case 9:
-        assert(f->step == 2 && p[7] == GOODIX_NATIVE_GROUP && p[8] == 88);
+        assert(f->step == f->captures * 2 && p[7] == GOODIX_NATIVE_GROUP && p[8] == 88);
         f->saves++;
         f->enrolled = true;
         return f->save_status;
@@ -71,6 +71,11 @@ static int exchange(void *data, uint32_t *p, size_t size)
         break;
     case 101:
         assert(size == 44);
+        if (f->add_status) {
+            int s = f->add_status;
+            f->add_status = 0;
+            return s;
+        }
         p[7] = GOODIX_NATIVE_GROUP;
         p[8] = 88;
         break;
@@ -123,8 +128,8 @@ static int control(void *data, char *line, size_t size, int timeout)
     struct fixture *f = data;
     (void)timeout;
     assert(size >= sizeof("capture"));
-    assert(f->step < 2);
-    strcpy(line, f->step++ ? (f->cancel ? "cancel" : "finish") : "capture");
+    assert(f->step < 4);
+    strcpy(line, (f->step++ & 1) ? (f->cancel ? "cancel" : "finish") : "capture");
     return 0;
 }
 
@@ -209,6 +214,12 @@ int main(void)
     f = (struct fixture){.enroll = true, .save_status = -ECANCELED};
     w = operate(&f, -ECANCELED);
     assert(f.removals == 1 && !f.enrolled && w.identifier == 0);
+    f = (struct fixture){.enroll = true, .add_status = 1154};
+    w = operate(&f, 0);
+    assert(f.captures == 2 && f.saves == 1 && w.identifier == 88);
+    f = (struct fixture){.enroll = true, .add_status = 1059};
+    w = operate(&f, 1059);
+    assert(f.captures == 1 && !f.saves && w.identifier == 0);
     f = (struct fixture){.enroll = true};
     w = operate(&f, 0);
     assert(f.captures == 1 && f.saves == 1 && w.identifier == 88);

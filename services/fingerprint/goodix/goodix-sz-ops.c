@@ -337,7 +337,7 @@ int goodix_worker_operate(struct goodix_worker *w, const char *operation, uint32
             if (!ret && enroll && GFCEP) {
                 ret = add_image(w, &remaining, &id);
                 if (!ret) code = 0;
-                else if (ret == 0x3f3 || ret == 0x3f5 || ret == 0x3f6 || ret == 1047) ret = 0;
+                else if (ret > 0 && !enrollment_fatal(ret)) ret = 0;
             } else if (!ret && enroll) {
                 for (unsigned take = 0;; take++) {
                     ret = add_image(w, &remaining, &id);
