@@ -263,6 +263,8 @@ static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
         if (packet[11] != GOODIX_NATIVE_GROUP || !contains(w->ids, w->count, packet[12]))
             ret = -EPROTO;
         else { *id = packet[12]; *code = 0; }
+    } else if (ret == 1141) {
+        *id = 0; *code = 3; ret = 0;
     } else if (ret == 0x3f0) {
         switch (packet[14]) {
         case 0: case 0x3f0:
