@@ -100,12 +100,22 @@ static int wake(struct goodix_worker *w)
     return ret;
 }
 
+static int detector_init(struct goodix_worker *w)
+{
+    for (unsigned retries = 0; ; retries++) {
+        int ret = simple(w, 1002, 0);
+        if (ret != 0x458 || retries == 3) return ret;
+        ret = w->reset(w->context);
+        if (ret) return ret;
+    }
+}
+
 int goodix_worker_prepare(struct goodix_worker *w)
 {
     w->sleeping = true;
     w->base_blocked = false;
     int ret = wake(w);
-    if (!ret) ret = simple(w, 1002, 0);
+    if (!ret) ret = GFCEP ? detector_init(w) : simple(w, 1002, 0);
     uint32_t detect[11] = {0, 1002, 1};
     if (!ret) ret = send_packet(w, detect, sizeof(detect));
     if (!ret && !((GFCEP ? detect[7] : 0) | detect[8] | detect[9] | detect[10])) ret = -ENODEV;
