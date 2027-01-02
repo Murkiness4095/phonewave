@@ -61,7 +61,7 @@ int goodix_wire_valid(const uint32_t *p, size_t size)
         case 5: return !GFCEP && size == 32;
         case 0: case 8: case 11: return size == 28;
         case 1: return size == 44;
-        case 2: return size == SENSOR_WORDS * 4 || (GFCEP && size == 28);
+        case 2: return size == SENSOR_WORDS * 4;
         case 3: return size == 40;
         case 9: return size == WAKE_WORDS * 4;
         default: return 0;
@@ -100,22 +100,12 @@ static int wake(struct goodix_worker *w)
     return ret;
 }
 
-static int detector_init(struct goodix_worker *w)
-{
-    for (unsigned retries = 0; ; retries++) {
-        int ret = simple(w, 1002, 0);
-        if (ret != 0x458 || retries == 3) return ret;
-        ret = w->reset(w->context);
-        if (ret) return ret;
-    }
-}
-
 int goodix_worker_prepare(struct goodix_worker *w)
 {
     w->sleeping = true;
     w->base_blocked = false;
     int ret = wake(w);
-    if (!ret) ret = GFCEP ? detector_init(w) : simple(w, 1002, 0);
+    if (!ret) ret = simple(w, 1002, 0);
     uint32_t detect[11] = {0, 1002, 1};
     if (!ret) ret = send_packet(w, detect, sizeof(detect));
     if (!ret && !((GFCEP ? detect[7] : 0) | detect[8] | detect[9] | detect[10])) ret = -ENODEV;
