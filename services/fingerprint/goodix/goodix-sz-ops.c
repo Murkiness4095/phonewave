@@ -239,6 +239,12 @@ static int add_image(struct goodix_worker *w, uint32_t *remaining, uint32_t *id)
 {
     uint32_t packet[ADD_WORDS] = {0, 1001, 1};
     int ret = send_packet(w, packet, sizeof(packet));
+    if (GFCEP) {
+        uint16_t left;
+        memcpy(&left, (uint8_t *)packet + 0x28, 2);
+        fprintf(stderr, "Goodix gfcep add status=%d remaining=%u gid=%u id=%u hdr=%#x,%#x,%#x w9=%#x w10=%#x\n",
+                ret, left, packet[7], packet[8], packet[4], packet[5], packet[6], packet[9], packet[10]);
+    }
     if (!ret) {
         uint16_t left;
         memcpy(&left, (uint8_t *)packet + 0x28, 2);
@@ -259,6 +265,9 @@ static int compare(struct goodix_worker *w, uint32_t *id, uint32_t *code)
     }
     int ret = send_packet(w, packet, sizeof(packet));
 #ifdef GOODIX_GFCEP
+    if (ret)
+        fprintf(stderr, "Goodix gfcep compare status=%d w11=%#x w12=%#x w13=%#x w14=%#x\n",
+                ret, packet[11], packet[12], packet[13], packet[14]);
     if (!ret) {
         if (packet[11] != GOODIX_NATIVE_GROUP || !contains(w->ids, w->count, packet[12]))
             ret = -EPROTO;
