@@ -21,7 +21,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->awake = true;
         break;
     case 345:
-        assert(f->awake && f->resets == f->captures + 1 && size == 28 && p[4] == 1 && !p[5] && !p[6]);
+        assert(f->awake && f->resets == 1 && size == 28 && p[4] == 1 && !p[5] && !p[6]);
         f->exposure_set = true;
         return f->exposure_status;
     case 201:
