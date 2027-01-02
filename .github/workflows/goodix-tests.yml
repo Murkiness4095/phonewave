@@ -1,0 +1,29 @@
+name: Goodix tests
+
+on:
+  push:
+    paths:
+      - 'services/fingerprint/goodix/**'
+      - '.github/workflows/goodix-tests.yml'
+  pull_request:
+    paths:
+      - 'services/fingerprint/goodix/**'
+      - '.github/workflows/goodix-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  gfcep:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: services/fingerprint/goodix
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run GFCEP worker tests
+        run: |
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -DGOODIX_GFCEP \
+            test_gfcep_ops.c goodix-sz-ops.c -o "$RUNNER_TEMP/test-gfcep-ops"
+          "$RUNNER_TEMP/test-gfcep-ops"

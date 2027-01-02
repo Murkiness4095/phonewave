@@ -7,6 +7,9 @@
 struct fixture {
     unsigned step, releases, finishes, cleared, resets, captures, comparisons, saves, removals;
     uint32_t gid, id, decoy, detail;
+    unsigned detector_attempts, detector_resets, detector_busy;
+    int detector_status, detector_reset_status;
+    bool predetect, detected;
     int reset_status, exposure_status, capture_status, add_status, match_status, enrollment_status, save_status;
     bool awake, exposure_set, enroll, cancel, enrolled, no_broker, spmt_failed;
 };
@@ -26,10 +29,19 @@ static int exchange(void *data, uint32_t *p, size_t size)
         return f->exposure_status;
     case 201:
         assert(size == 44);
+        assert(f->detector_attempts > f->detector_busy && "detect before detector initialization");
+        f->detected = true;
         p[7] = 5;
         break;
     case 202:
-        assert(size == 288);
+        if (size == 28) {
+            assert(f->awake && f->predetect && !f->detected);
+            assert(!p[4] && !p[5] && !p[6]);
+            assert(f->detector_attempts == f->detector_resets);
+            if (++f->detector_attempts <= f->detector_busy) return 0x458;
+            return f->detector_status;
+        }
+        assert(size == 288 && f->detected);
         break;
     case 100:
         assert(size == 40 && p[9] == 1);
@@ -105,6 +117,7 @@ static int exchange(void *data, uint32_t *p, size_t size)
         f->releases++;
         break;
     case 200:
+        f->predetect = true;
         break;
     case 208:
         f->awake = false;
@@ -118,6 +131,11 @@ static int exchange(void *data, uint32_t *p, size_t size)
 static int reset(void *data)
 {
     struct fixture *f = data;
+    if (!f->detected) {
+        assert(f->awake && f->detector_attempts == f->detector_resets + 1);
+        f->detector_resets++;
+        return f->detector_reset_status;
+    }
     assert(f->awake && f->step && !f->exposure_set);
     f->resets++;
     return f->reset_status;
@@ -158,8 +176,37 @@ static struct goodix_worker operate(struct fixture *f, int want)
     return w;
 }
 
+static void test_detector_init(void)
+{
+    const struct {
+        unsigned busy;
+        int status, reset_status, want;
+        unsigned attempts, resets;
+    } cases[] = {
+        {0, 0, 0, 0, 1, 0},
+        {3, 0, 0, 0, 4, 3},
+        {4, 0, 0, 0x458, 4, 3},
+        {0, 0x471, 0, 0x471, 1, 0},
+        {0, -EIO, 0, -EIO, 1, 0},
+        {1, 0, -EIO, -EIO, 1, 1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct fixture f = {
+            .detector_busy = cases[i].busy,
+            .detector_status = cases[i].status,
+            .detector_reset_status = cases[i].reset_status,
+        };
+        struct goodix_worker w = {.context = &f, .exchange = exchange, .reset = reset};
+        assert(goodix_worker_prepare(&w) == cases[i].want);
+        assert(f.detector_attempts == cases[i].attempts && f.detector_resets == cases[i].resets);
+        assert(w.initialized == !cases[i].want && f.detected == w.initialized);
+    }
+}
+
 int main(void)
 {
+    test_detector_init();
+
     struct fixture f = {.gid = GOODIX_NATIVE_GROUP, .id = 77};
     struct goodix_worker w = operate(&f, 0);
     assert(w.identifier == 77 && w.code == 0);
